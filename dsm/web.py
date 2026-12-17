@@ -791,6 +791,10 @@ def screenshot():
     Take a screenshot of the server screen, useful to see things like the DCS updater progress, or
     error popups.
     """
+    if dcs.in_maintenance():
+        # the updater might be running, and its window is what the user wants to see
+        dcs_updater.bring_updater_to_front()
+
     try:
         image = ImageGrab.grab(all_screens=True)
 

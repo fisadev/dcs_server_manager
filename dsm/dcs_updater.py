@@ -7,16 +7,20 @@ on its windows.
 While doing any of these things, the DCS server is in maintenance (see dcs.current_maintenance),
 so the automatic jobs and the UI buttons don't try to start or stop it in the middle.
 """
+import ctypes
 import gzip
 import json
 import subprocess
+import time
 from collections import namedtuple
+from ctypes import wintypes
 from datetime import datetime
 from logging import getLogger
 
+import psutil
 import requests
 
-from dsm import dcs
+from dsm import dcs, processes
 
 
 logger = getLogger(__name__)
@@ -49,6 +53,9 @@ KNOWN_MODULES = (
 REQUIRED_MODULES = ("WORLD",)
 
 LatestVersion = namedtuple("LatestVersion", "version changelog_url checked_at")
+
+# windows api constant to restore a minimized window
+SW_RESTORE = 9
 
 # message about the result of the last maintenance task, to show in the UI
 last_result = None
@@ -148,6 +155,50 @@ def end_maintenance():
     """
     logger.info("DCS maintenance finished")
     dcs.current_maintenance = None
+
+
+def bring_updater_to_front():
+    """
+    Try to bring the DCS updater windows (it usually has a main window and a popup) to the front,
+    so they're visible in server screenshots.
+    This is just a nice to have: it only works on Windows, and if anything fails we just ignore it
+    (Windows itself often refuses to give focus to windows when asked by background processes).
+    """
+    if not processes.ON_WINDOWS:
+        return
+
+    try:
+        updater_pids = {
+            proc.pid for proc in psutil.process_iter(["name"])
+            if (proc.info["name"] or "").lower() == dcs.UPDATER_EXE_NAME.lower()
+        }
+        user32 = ctypes.windll.user32
+        updater_windows = []
+
+        # Windows calls this once for each window, from the topmost to the bottom one
+        def collect_if_updater(hwnd, _):
+            hwnd = wintypes.HWND(hwnd)
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in updater_pids and user32.IsWindowVisible(hwnd):
+                updater_windows.append(hwnd)
+            return True  # keep looking
+
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows(callback_type(collect_if_updater), 0)
+
+        # we bring them to the front from the bottom one to the topmost one, so they end up in the
+        # same order they were (the popup usually stays on top of the main window)
+        for hwnd in reversed(updater_windows):
+            if user32.IsIconic(hwnd):  # minimized
+                user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(hwnd)
+
+        if updater_windows:
+            # give them a moment to redraw before the screenshot is taken
+            time.sleep(0.5)
+    except Exception as err:
+        logger.debug("Couldn't bring the DCS updater to the front: %s", err)
 
 
 def run_updater(arguments):
